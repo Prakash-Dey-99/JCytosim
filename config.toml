@@ -1,34 +1,395 @@
+# =============================================================================
+#  J-Cytosim Simulation Configuration
+#  simulation.toml
+#
+#  All physical quantities use the J-Cytosim unit system:
+#    Length  : μm  (micrometres)
+#    Force   : pN  (piconewtons)
+#    Time    : s   (seconds)
+#    Energy  : pN·μm  (= 10⁻¹⁸ J)
+#    Viscosity: pN·s/μm²
+#
+#  At 310 K (physiological temperature): kBT ≈ 4.28 × 10⁻³ pN·μm
+#
+#  TOML ARRAY-OF-TABLES: Multiple species/populations use [[double brackets]].
+#  Every [[fiber_species]] / [[motor_species]] entry gets a unique `name`.
+#  [[fiber_populations]] / [[motor_populations]] reference species by name.
+# =============================================================================
+
+
+# =============================================================================
+# [simulation] — Integration control and global flags
+# =============================================================================
 [simulation]
-D               = 3
-dt              = 1.0e-4
-use_thermal_noise = true
-use_kinetics      = false
-use_sterics       = false
 
+# Spatial dimension: 2 (planar) or 3 (full 3-D).
+D = 3
+
+# Floating-point precision.
+#   "Float64" — double precision (default, recommended for production)
+#   "Float32" — single precision (faster on GPU, less accurate)
+precision = "Float64"
+
+# Integration timestep [s].
+# Stability condition:  dt  <  γ_min / k_stiffest
+#   e.g. γ=1e-3 pN·s/μm, k_s=1e5 pN/μm  →  dt_max ≈ 1e-8 s
+#   Typical actin bead-spring: dt = 1e-5 s
+#   Inextensible microtubule:  dt = 1e-6 s
+dt = 1.0e-7
+
+# Confinement penalty spring stiffness [pN/μm].
+# Applied to nodes outside the confining space. Large value → hard wall.
+# Recommended: 10 × stiffest elastic spring in the system.
+boundary_stiffness = 1000.0
+
+# ── Feature flags ─────────────────────────────────────────────────────────────
+# Enable Langevin thermal (Brownian) noise on fiber nodes and motor bodies.
+use_thermal = true
+
+# Enable soft-core excluded-volume repulsion (via CellListMap cell list).
+use_sterics = true
+
+# Enable stochastic motor kinetics (Gillespie FRM binding/unbinding/stepping).
+use_kinetics = true
+
+# ── Random number seeds ────────────────────────────────────────────────────────
+# Fix these for fully reproducible simulations; change for independent runs.
+seed_solver  = 12345   # Xoshiro RNG seed for thermal noise (SolverCache)
+seed_kinetic = 67890   # Xoshiro RNG seed for Gillespie SSA (KineticCache)
+
+# Pre-allocated KMC event buffer capacity.
+# Must be ≥ (n_motors × max_handles × max_accessible_nodes_per_motor).
+# The buffer grows automatically but pre-allocating avoids first-step GC pause.
+kinetic_event_capacity = 4096
+
+
+# =============================================================================
+# [physics] — Physical constants of the simulation medium
+# =============================================================================
+[physics]
+
+# Temperature [K].
+#   293 K  = room temperature (20 °C)
+#   310 K  = physiological temperature (37 °C)   ← default
+temperature = 310.0
+
+# Dynamic viscosity of the cytoplasm [pN·s/μm²].
+# Water at 25°C: 0.001 pN·s/μm²
+# Effective cytoplasmic viscosity: 0.01 – 0.1 pN·s/μm²
+viscosity = 0.01
+
+
+# =============================================================================
+# [space] — Confining geometry
+# =============================================================================
 [space]
-type        = "SphereSpace"
-radius      = 5.0
-center      = [0.0, 0.0, 0.0]
 
+# ── BoxSpace (orthorhombic periodic or hard-wall box) ─────────────────────────
+type        = "BoxSpace"
+half_extent = [5.0, 5.0, 5.0]   # half side-lengths in each direction [μm]
+center      = [0.0, 0.0, 0.0]   # box center position [μm]  (optional, default: origin)
+
+# ── Uncomment one of these alternatives instead of BoxSpace ───────────────────
+
+# Sphere (isotropic confinement — models a cell-like vesicle):
+# type   = "SphereSpace"
+# radius = 5.0               # [μm]
+# center = [0.0, 0.0, 0.0]
+
+# Cylinder (models a cell-like tube, e.g. an axon):
+# type   = "CylinderSpace"
+# radius = 2.0               # [μm] — cross-sectional radius
+# length = 20.0              # [μm] — cylinder axis length (along +x)
+
+# Torus (periodic tube — no end-cap boundary forces):
+# type   = "TorusSpace"
+# major_radius = 5.0         # [μm] — distance from torus center to tube center
+# minor_radius = 1.5         # [μm] — tube cross-section radius
+
+# 2D disk (for D=2 simulations):
+# type   = "SphereSpace"
+# radius = 5.0
+
+
+# =============================================================================
+# [[fiber_species]] — Elastic filament species definitions
+# Each [[fiber_species]] block defines one biochemical filament type.
+# =============================================================================
+
+# ── Actin filament ─────────────────────────────────────────────────────────────
 [[fiber_species]]
-name                = "microtubule"
-stretch_stiffness   = 2000.0
-bending_rigidity    = 0.04
-segment_rest_length = 0.1
-drag_coefficient    = 0.005
+name = "actin"
 
+# Hookean stretching spring constant k_s [pN/μm].
+# Actin: 1e3–1e4 pN/μm (use 1e5 for near-inextensible / constraint mode)
+stretch_stiffness = 1e2
+
+# Bending rigidity κ [pN·μm²].
+# κ = kBT × L_p where L_p is the persistence length.
+#   Actin:         L_p ≈ 17 μm   → κ ≈ 0.073 pN·μm²  (at 310 K)
+#   Microtubule:   L_p ≈ 5300 μm → κ ≈ 22.0  pN·μm²
+#   DNA (dsDNA):   L_p ≈ 50 nm   → κ ≈ 2.1e-4 pN·μm²
+bending_rigidity = 0.073
+
+# Segment rest length h [μm] — distance between adjacent beads at equilibrium.
+# Should be ≤ L_p / 10 for accurate WLC statistics; typical: 0.05–0.5 μm.
+segment_rest_length = 0.100
+
+# Per-node translational drag coefficient γ [pN·s/μm].
+# From slender-body theory: γ_⊥ = 4πη·h / (ln(h/r) + 0.5)
+# Actin (h=0.1 μm, r=0.004 μm, η=0.01):  γ ≈ 0.0011 pN·s/μm
+# Or from Stokes sphere: γ = 6π·η·r_eff
+drag_coefficient = 0.0011
+
+# Steric (excluded-volume) cutoff radius r_c [μm].
+# Two nodes repel when separated by < r_c; r_c ≈ filament diameter.
+#   Actin:       r_c = 0.004 μm (4 nm)
+#   Microtubule: r_c = 0.025 μm (25 nm outer diameter)
+steric_radius = 0.004
+
+# ── Microtubule ────────────────────────────────────────────────────────────────
+[[fiber_species]]
+name = "microtubule"
+
+stretch_stiffness   = 1.0e2    # [pN/μm]
+bending_rigidity    = 22.0      # L_p ≈ 5300 μm at 310 K [pN·μm²]
+segment_rest_length = 0.200     # 200 nm per bead [μm]
+drag_coefficient    = 0.019     # slender-body, h=0.2 μm, r=0.012 μm, η=0.01
+steric_radius       = 0.025     # 25 nm (outer MT diameter) [μm]
+
+# ── Optional: DNA or vimentin intermediate filament ───────────────────────────
+# [[fiber_species]]
+# name                = "vimentin"
+# stretch_stiffness   = 100.0      # much softer than actin [pN/μm]
+# bending_rigidity    = 0.004      # L_p ≈ 1 μm [pN·μm²]
+# segment_rest_length = 0.050      # [μm]
+# drag_coefficient    = 0.0008
+# steric_radius       = 0.005      # [μm]
+
+
+# =============================================================================
+# [[fiber_populations]] — Fiber placement and count
+# Each entry creates `count` fibers of the specified species.
+# =============================================================================
+
+# ── Random actin network ───────────────────────────────────────────────────────
 [[fiber_populations]]
-species  = "microtubule"
-count    = 15
-n_points = 10
+species    = "actin"
+count      = 80          # Number of fibers
+n_segments = 10          # Segments per fiber; nodes = n_segments + 1
+                         # Total fiber length = n_segments × segment_rest_length
 
+# Placement geometry. Options:
+#   "straight_random" — random position + random direction (default)
+#   "straight_x"      — aligned with +x axis, random YZ position
+#   "straight_y"      — aligned with +y axis, random XZ position
+#   "straight_z"      — aligned with +z axis, random XY position
+#   "random_coil"     — Kratky-Porod WLC conformation (uses κ and kBT)
+#   "bundle_x"        — straight parallel bundle along +x
+geometry = "straight_random"
+
+# ── Microtubule array ──────────────────────────────────────────────────────────
+[[fiber_populations]]
+species    = "microtubule"
+count      = 10
+n_segments = 25          # 25 × 0.2 μm = 5 μm filaments
+geometry   = "straight_x"
+
+# ── Optional: random-coil population (thermally equilibrated initial state) ───
+# [[fiber_populations]]
+# species    = "actin"
+# count      = 20
+# n_segments = 20
+# geometry   = "random_coil"   # uses κ and kBT from species + physics sections
+
+# ── Optional: actin bundle ────────────────────────────────────────────────────
+# [[fiber_populations]]
+# species    = "actin"
+# count      = 30
+# n_segments = 15
+# geometry   = "bundle_x"
+
+
+# =============================================================================
+# [[motor_species]] — Motor protein and crosslinker species definitions
+# =============================================================================
+
+# ── Kinesin-1 (processive plus-end directed motor) ────────────────────────────
+[[motor_species]]
+name = "kinesin"
+
+# ── Kinetic rates ──────────────────────────────────────────────────────────────
+# Per-site binding rate k_on [s⁻¹].
+# Total binding rate = k_on × (number of accessible fiber nodes within binding_radius).
+k_on = 5.0
+
+# Zero-force unbinding rate k_off_0 [s⁻¹].
+# Bond lifetime at zero load = 1/k_off_0.
+k_off_0 = 1.0
+
+# Zero-load stepping rate k_step_0 [s⁻¹].
+# Unloaded velocity = k_step_0 × step_size = 100 × 0.008 = 0.8 μm/s (kinesin-like)
+# Set to 0.0 for non-processive crosslinkers.
+k_step_0 = 100.0
+
+# Bell model detachment force F_detach [pN].
+# k_off(F) = k_off_0 × exp(|F| / F_detach)
+# At F = F_detach, unbinding rate doubles × e (≈2.7×).
+# Kinesin: 2–3 pN; passive crosslinker: 1–10 pN.
+F_detach = 3.0
+
+# Stall force F_stall [pN].
+# k_step(F) = k_step_0 × max(0, 1 − |F| / F_stall)
+# Kinesin stall: 5–7 pN. Set to a large number (e.g. 1e9) for non-stepping motors.
+F_stall = 6.0
+
+# Step size δ [μm] — arc-length advance per STEP event.
+# Kinesin: 0.008 μm (8 nm); myosin-V: 0.036 μm (36 nm).
+step_size = 0.008
+
+# Spatial capture radius for binding events [μm].
+# An unbound handle can bind to any node within this distance of the motor body.
+binding_radius = 0.050
+
+# Step directionality along fiber node ordering.
+#   +1  = plus-end directed  (node index increases, toward fiber tip)
+#   -1  = minus-end directed (node index decreases, toward fiber base)
+#    0  = non-directional / passive crosslinker
+directionality = 1
+
+# ── Mechanical parameters ──────────────────────────────────────────────────────
+# Motor stalk (neck linker) spring stiffness k_link [pN/μm].
+# Kinesin neck linker: 0.2–0.5 pN/μm; NCD: ~0.04 pN/μm.
+link_stiffness = 0.3
+
+# Motor body (globular domain) drag coefficient γ_motor [pN·s/μm].
+# Stokes: 6π × η × r_motor;  r_motor ≈ 0.005–0.010 μm for a globular domain.
+motor_drag = 0.002
+
+# Number of binding handles per complex (N type parameter of ComplexSystem).
+# 2 = two-headed motor (kinesin, myosin-V)
+# 1 = single-headed motor or passive crosslinker end
+# All motor species in one simulation MUST produce the same N (the maximum is used).
+n_handles = 2
+
+# ── Passive crosslinker (e.g. Arp2/3, alpha-actinin) ─────────────────────────
+# [[motor_species]]
+# name           = "crosslinker"
+# k_on           = 10.0
+# k_off_0        = 2.0
+# k_step_0       = 0.0         # no active stepping
+# F_detach       = 2.0
+# F_stall        = 1.0e9       # irrelevant (k_step_0 = 0)
+# step_size      = 0.010
+# binding_radius = 0.050
+# directionality = 0           # non-directional
+# link_stiffness = 0.5
+# motor_drag     = 0.001
+# n_handles      = 2
+
+# ── Minus-end directed motor (e.g. dynein, NCD) ───────────────────────────────
+# [[motor_species]]
+# name           = "dynein"
+# k_on           = 3.0
+# k_off_0        = 0.5
+# k_step_0       = 50.0
+# F_detach       = 2.5
+# F_stall        = 4.0
+# step_size      = 0.008
+# binding_radius = 0.040
+# directionality = -1          # ← minus-end directed
+# link_stiffness = 0.15
+# motor_drag     = 0.003
+# n_handles      = 2
+
+
+# =============================================================================
+# [[motor_populations]] — Motor complex placement and count
+# =============================================================================
+
+[[motor_populations]]
+species = "kinesin"
+count   = 50        # Number of motor complexes; all start unbound at random positions
+
+# ── Optional: mixed motor population ─────────────────────────────────────────
+# [[motor_populations]]
+# species = "crosslinker"
+# count   = 100
+
+# [[motor_populations]]
+# species = "dynein"
+# count   = 30
+
+
+# =============================================================================
+# [steric] — Excluded-volume force parameters
+# =============================================================================
 [steric]
-stiffness       = 100.0
+
+# Global steric repulsion spring constant k_steric [pN/μm].
+# Soft-core quadratic force: F = k_steric × (1 − r/r_c)² at r < r_c.
+# Typical range: 100–1000 pN/μm. Larger = harder (smaller dt required).
+stiffness = 500.0
+
+# Same-fiber bonded-pair exclusion depth.
+# Pairs (i, j) on the SAME fiber with |local_i − local_j| ≤ exclusion_depth
+# are excluded from the steric pair list (no double-counting with elastic forces).
+# 2 = exclude nearest + next-nearest pairs (recommended for h < r_c).
+# 3 = exclude 3 bonds deep (use if h ≪ r_c, e.g. very short segments).
 exclusion_depth = 2
 
+
+# =============================================================================
+# [output] — Trajectory and statistics output configuration
+# =============================================================================
 [output]
-trajectory_file     = "output_trajectory.csv"
-format              = "csv"
-interval            = 100
-statistics_file     = "output_stats.csv"
-statistics_interval = 50
+
+# ── Primary trajectory writer ─────────────────────────────────────────────────
+# Path to the trajectory output file (or directory for VTK).
+# Set to "" (empty string) to disable trajectory output.
+trajectory_file = "output/trajectory.h5"
+
+# Output format:
+#   "hdf5" — binary HDF5 (.h5), compressed; recommended for large simulations.
+#             Requires HDF5.jl: `import Pkg; Pkg.add("HDF5")`
+#   "vtk"  — VTK XML PolyData (.vtp per frame + .pvd index); for ParaView.
+#             `trajectory_file` must be a DIRECTORY path when using VTK.
+#   "xyz"  — Extended XYZ text; for OVITO, VMD, or custom Python analysis.
+#   "csv"  — Statistics only (no positions); smallest file, fastest write.
+format = "hdf5"
+
+# Steps between consecutive trajectory frames.
+# Total output frequency = frame_interval steps per frame.
+# Typical: 100–1000 for production runs; 10–50 for debugging.
+frame_interval = 100
+
+# Whether to write per-node force vectors to the trajectory.
+# Increases file size by ~33%. Useful for force-balance validation.
+include_forces = false
+
+# Whether to write per-node velocity vectors to the trajectory.
+include_velocities = true
+
+# ── Statistics CSV (lightweight, no position data) ────────────────────────────
+# Path to the statistics CSV file. Set to "" to disable.
+# Columns: time_s, step, n_active_nodes, n_active_complexes,
+#          n_bound_handles, elastic_energy_pN_um
+stats_file     = "output/statistics.csv"
+stats_interval = 50   # Steps between CSV rows
+
+# ── Checkpoints (full engine-state snapshots for restart) ─────────────────────
+# Directory for checkpoint files. Set to "" to disable.
+# One .jcpt file is written every checkpoint_interval steps.
+checkpoint_dir      = "output/checkpoints/"
+checkpoint_interval = 10000
+
+# ── Uncomment for VTK time-series output (ParaView) ──────────────────────────
+# trajectory_file = "output/vtk_frames/"   # must be a directory
+# format          = "vtk"
+# frame_interval  = 200
+
+# ── Uncomment for minimal XYZ output (OVITO / VMD) ───────────────────────────
+# trajectory_file = "output/trajectory.xyz"
+# format          = "xyz"
+# frame_interval  = 100
+# include_forces  = false

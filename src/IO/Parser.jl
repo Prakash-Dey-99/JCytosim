@@ -1181,8 +1181,8 @@ function parse_config_dict(d::Dict; basedir::String = ".")
         use_thermal_noise  = sim_cfg.use_thermal,
         use_steric_forces  = sim_cfg.use_sterics,
         use_kinetics       = sim_cfg.use_kinetics,
-        seed_solver        = sim_cfg.seed_solver,
-        seed_kinetic       = sim_cfg.seed_kinetic,
+        rng_seed_solver        = sim_cfg.seed_solver,
+        rng_seed_kinetic       = sim_cfg.seed_kinetic,
         kinetic_capacity   = sim_cfg.kinetic_event_capacity,
     )
 

@@ -18,3 +18,8 @@ makedocs(
         "Visualization"       => "visualization.md",
     ]
 )
+
+deploydocs(
+    repo = "github.com/yourusername/JCytosim.jl.git",
+    devbranch = "main"
+)

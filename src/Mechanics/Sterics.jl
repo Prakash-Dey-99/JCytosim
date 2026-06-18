@@ -77,7 +77,7 @@
  force loop) via Julia's multiple dispatch on the space type:
 
    1. PERIODIC MODE — triggered when the boundary space is a `BoxSpace{D,T}`.
-      Uses `CellListMap.PeriodicSystem`, which wraps periodic images of the
+      Uses `CellListMap.ParticleSystem`, which wraps periodic images of the
       box and correctly returns minimum-image distances for pairs near a
       boundary face. The box side lengths are read from `BoxSpace.half_extent`.
 
@@ -307,14 +307,14 @@ structure and thread buffers.
 # Fields
 - `cl_system`: The underlying `CellListMap` system object (either a
   `CellListMap.System` for non-periodic geometries, or a
-  `CellListMap.PeriodicSystem` for `BoxSpace` confinement). Typed as `Any`
+  `CellListMap.ParticleSystem` for `BoxSpace` confinement). Typed as `Any`
   to avoid hard-coding the `CellListMap` system type, since the two modes
   return structurally distinct objects. The concrete type is established once
   at construction and never changes during a simulation.
 - `positions_buf::Vector{SVector{D,T}}`: Pre-allocated buffer of size
   `ps.capacity` holding the compact `SVector{D,T}` positions of all currently
   active nodes in μm. Written in-place by `_collect_active_nodes!` each step;
-  a view `positions_buf[1:n_active]` is passed to `CellListMap.update_lists!`.
+  a view `positions_buf[1:n_active]` is passed to `CellListMap.update!`.
   Stored persistently here to guarantee ZERO heap allocation per step.
 - `compact_forces_buf::Vector{SVector{D,T}}`: Pre-allocated buffer of size
   `ps.capacity` holding the per-active-node steric force accumulations [pN]
@@ -345,12 +345,12 @@ structure and thread buffers.
   is a no-op. See [`build_steric_system`](@ref).
 """
 mutable struct StericsCache{D, T<:AbstractFloat}
-    cl_system          :: Any                    # CellListMap.System or PeriodicSystem
+    cl_system          :: Any                    # CellListMap.System or ParticleSystem
     positions_buf      :: Vector{SVector{D,T}}   # pre-allocated active position buffer [μm]
     active_indices     :: Vector{Int}            # pre-allocated compact→global index buffer
     compact_forces_buf :: Vector{SVector{D,T}}   # pre-allocated compact force accumulator [pN]
     n_active           :: Int                    # current count of active nodes
-    is_periodic        :: Bool                   # true = PeriodicSystem was constructed
+    is_periodic        :: Bool                   # true = ParticleSystem was constructed
     box_sides          :: SVector{D,T}           # full box sides [μm], periodic mode only
 end
 
@@ -628,7 +628,7 @@ that is subsequently reused via [`update_steric_system!`](@ref) every step.
 
 The CellListMap mode (periodic vs. non-periodic) is chosen by dispatching on
 the concrete type of `space` (locked design decision A4):
-  - `space::BoxSpace{D,T}` → `CellListMap.PeriodicSystem` with box sides
+  - `space::BoxSpace{D,T}` → `CellListMap.ParticleSystem` with box sides
     `2 .* space.half_extent`.
   - Any other `AbstractSpace{D,T}` → `CellListMap.System` (non-periodic).
 
@@ -707,19 +707,19 @@ end
     _build_cl_system(positions, cutoff, space::BoxSpace{D,T}, ::Val{D}, ::Type{T})
         -> (cl_system, is_periodic::Bool, box_sides::SVector{D,T})
 
-PERIODIC mode: Build a `CellListMap.PeriodicSystem` for an orthorhombic
+PERIODIC mode: Build a `CellListMap.ParticleSystem` for an orthorhombic
 `BoxSpace`. Box side lengths are `2 .* space.half_extent`, centered at
 `space.center` (CellListMap assumes the box origin is at 0 for its internal
 cell arithmetic — positions are shifted by `-space.center` before being passed
 in, then shifted back when reading results).
 
 !!! note "Coordinate shift for CellListMap"
-    CellListMap's `PeriodicSystem` expects particle coordinates in the range
+    CellListMap's `ParticleSystem` expects particle coordinates in the range
     `[0, L_d)` (or equivalently, with the origin at the box corner). Since
     J-Cytosim allows `BoxSpace` to be centered anywhere, positions passed to
     CellListMap are shifted by `−space.center`. The shift cancels out in all
     PAIRWISE distance computations, so no shift-back is needed for the forces.
-    Only the ABSOLUTE positions passed to `CellListMap.update_lists!` must
+    Only the ABSOLUTE positions passed to `CellListMap.update!` must
     be pre-shifted; the force accumulation in `_steric_force_pair` operates
     on the minimum-image displacement `δ` returned by CellListMap, which is
     shift-invariant.
@@ -744,10 +744,10 @@ function _build_cl_system(
     # Full orthorhombic box side lengths [μm].
     box_sides = SVector{D,T}(ntuple(d -> 2 * space.half_extent[d], Val(D)))
 
-    # CellListMap PeriodicSystem: particle coordinates must lie in [0, L_d).
+    # CellListMap ParticleSystem: particle coordinates must lie in [0, L_d).
     # We pass the box as a `SVector{D,T}` of side lengths.
     # unitcell parameter accepts an SVector of sides for an orthorhombic box.
-    cl_sys = CellListMap.PeriodicSystem(
+    cl_sys = CellListMap.ParticleSystem(
         positions = positions,
         unitcell  = box_sides,
         cutoff    = cutoff,
@@ -814,7 +814,7 @@ up-to-date configuration.
 1. Rebuilds the compact active-node position list into `sc.active_indices`
    and a local position buffer via `_collect_active_nodes!`.
 2. Updates the `CellListMap` system with the new positions via
-   `CellListMap.update_lists!`, which efficiently updates only the changed
+   `CellListMap.update!`, which efficiently updates only the changed
    cells without reallocating the full neighbor list.
 3. Updates `sc.n_active` to reflect the current active count.
 
@@ -828,7 +828,7 @@ up-to-date configuration.
 `sc`, mutated in-place.
 
 # Performance
-The CellListMap `update_lists!` call is O(N_active) and multi-threaded.
+The CellListMap `update!` call is O(N_active) and multi-threaded.
 The `_collect_active_nodes!` call is O(N_capacity) (masked linear scan).
 No heap allocations beyond the pre-allocated `sc.active_indices` buffer.
 
@@ -861,7 +861,7 @@ function update_steric_system!(
     active_positions = view(sc.positions_buf, 1:n)
 
     # Update the CellListMap cell list in-place (O(N), multi-threaded).
-    CellListMap.update_lists!(sc.cl_system; positions = active_positions)
+    CellListMap.update!(sc.cl_system; positions = active_positions)
 
     return sc
 end
@@ -954,7 +954,7 @@ distance `r`, and effective cutoff `r_c_eff = (r_cᵃ + r_cᵇ) / 2`:
    the node positions from `sc`, applies bond exclusion and cutoff checks,
    computes `_steric_force_pair`, and adds to a compact output force array
    (indexed by compact active index, NOT global pool index).
-2. Pass this closure to `CellListMap.map_pairwise!`, which calls it for every
+2. Pass this closure to `CellListMap.pairwise!`, which calls it for every
    neighbor pair in the cell list.
 3. After CellListMap returns, scatter the compact force array back into
    `ps.forces` using `sc.active_indices`.
@@ -984,7 +984,7 @@ n_active), while `ps.forces` is indexed by global pool indices (1 to
 `type_params[*].steric_radius`: μm. `sp.steric_stiffness`: pN/μm.
 
 # Performance
-- CellListMap's `map_pairwise!` is O(N) and multi-threaded.
+- CellListMap's `pairwise!` is O(N) and multi-threaded.
 - Per-pair kernel `_steric_force_pair` is `@inline`, ~D+4 FLOPs.
 - Scatter pass is O(N_active) — a single linear loop over the compact buffer.
 
@@ -1036,7 +1036,7 @@ function compute_steric_forces!(
     # -----------------------------------------------------------------------
     # Step 2: Define the per-pair force kernel for CellListMap.
     #
-    # CellListMap.map_pairwise! calls this closure for every neighbor pair
+    # CellListMap.pairwise! calls this closure for every neighbor pair
     # (i, j) (compact indices, 1-based) with their positions and squared
     # distance r². We receive compact indices i, j and must accumulate into
     # compact_forces[i] and compact_forces[j].
@@ -1050,10 +1050,19 @@ function compute_steric_forces!(
     #           which CellListMap provides as y-x for minimum-image in PBC)
     #   output = compact_forces (mutated in-place)
     # -----------------------------------------------------------------------
+    # Setup the modern 2-argument kernel closure
     steric_kernel! = let indices=indices, type_params=type_params,
-                         stiffness=stiffness, excl_depth=excl_depth, fs=fs
+                         stiffness=stiffness, excl_depth=excl_depth,
+                         fs=fs
 
-        function(p_a, p_b, i, j, d², forces_buf)
+        # MODIFICATION: Accepts (pair, forces_buf) instead of 6 loose variables
+        function(pair, forces_buf)
+            # Unpack the modern CellListMap.NeighborPair fields into your old variables
+            p_a  = pair.x
+            p_b  = pair.y
+            i    = pair.i
+            j    = pair.j
+            d²   = pair.d2
             # Map compact indices → global pool indices for exclusion check.
             idx_a = indices[i]
             idx_b = indices[j]
@@ -1084,15 +1093,15 @@ function compute_steric_forces!(
     # -----------------------------------------------------------------------
     # Step 3: Run CellListMap's multi-threaded pairwise neighbor enumeration.
     #
-    # map_pairwise! iterates over all pairs (i,j) with i < j (to avoid double-
+    # pairwise! iterates over all pairs (i,j) with i < j (to avoid double-
     # counting) and calls steric_kernel! for each. CellListMap handles:
     #   - Cell traversal (O(N) neighbor pairs)
-    #   - Periodic minimum-image distances (if PeriodicSystem)
+    #   - Periodic minimum-image distances (if ParticleSystem)
     #   - Thread-safe accumulation via thread-local output buffers + reduction
     # -----------------------------------------------------------------------
-    CellListMap.map_pairwise!(
+    CellListMap.pairwise!(
         steric_kernel!,
-        compact_forces,
+        # compact_forces,
         sc.cl_system,
     )
 
@@ -1175,17 +1184,29 @@ function steric_energy(
     stiffness  = sp.steric_stiffness
     excl_depth = sp.exclusion_depth
 
-    # Accumulate total energy as a scalar.
-    total_energy = Ref(zero(T))   # use Ref for closure mutability
+    # -----------------------------------------------------------------------
+    # MODIFICATION 1: Thread-Safe Accumulator
+    # Instead of a single Ref (which causes data races on parallel threads),
+    # we allocate a small array with one slot per CPU thread.
+    # -----------------------------------------------------------------------
+    energy_threads = zeros(T, Threads.nthreads())
 
+    # Local aliases for hot-path closure captures.
     energy_kernel! = let indices=indices, type_params=type_params,
                          stiffness=stiffness, excl_depth=excl_depth,
-                         fs=fs, total_energy=total_energy
+                         fs=fs, energy_threads=energy_threads
 
-        function(p_a, p_b, i, j, d², energy_acc)
+        # MODIFICATION 2: Modern 2-argument callback signature 
+        function(pair, forces_buf)
+            # Unpack the modern CellListMap.NeighborPair fields into your old variables
+            p_a  = pair.x
+            p_b  = pair.y
+            i    = pair.i
+            j    = pair.j
+            d²   = pair.d2
             idx_a = indices[i]
             idx_b = indices[j]
-            _bonded_pair(idx_a, idx_b, fs, excl_depth) && return energy_acc
+            _bonded_pair(idx_a, idx_b, fs, excl_depth) && return forces_buf
 
             tid_a = _node_type_id(idx_a, fs)
             tid_b = _node_type_id(idx_b, fs)
@@ -1199,19 +1220,29 @@ function steric_energy(
 
             if r < r_c && r >= T(1.0e-12)
                 s = one(T) - r / r_c
-                # U_pair = (k_steric / 3) * s³
-                energy_acc += (stiffness / 3) * s * s * s
+                
+                # Accumulate safely using the calling thread's unique ID
+                tid = Threads.threadid()
+                energy_threads[tid] += (stiffness / 3) * s * s * s
             end
 
-            return energy_acc
+            # Always return the expected buffer back to CellListMap
+            return forces_buf
         end
     end
 
-    total = CellListMap.map_pairwise!(
+    # -----------------------------------------------------------------------
+    # MODIFICATION 2: Modern 2-Argument API Call
+    # Removed the middle 'zero(T)' positional argument to match modern dispatch.
+    # -----------------------------------------------------------------------
+    CellListMap.pairwise!(
         energy_kernel!,
-        zero(T),
         sc.cl_system,
     )
 
-    return total
+    # -----------------------------------------------------------------------
+    # Step 4: Reduction
+    # Sum up the isolated energy contributions collected by each thread.
+    # -----------------------------------------------------------------------
+    return sum(energy_threads)
 end
