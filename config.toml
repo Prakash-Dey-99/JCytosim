@@ -1,0 +1,34 @@
+[simulation]
+D               = 3
+dt              = 1.0e-4
+use_thermal_noise = true
+use_kinetics      = false
+use_sterics       = false
+
+[space]
+type        = "SphereSpace"
+radius      = 5.0
+center      = [0.0, 0.0, 0.0]
+
+[[fiber_species]]
+name                = "microtubule"
+stretch_stiffness   = 2000.0
+bending_rigidity    = 0.04
+segment_rest_length = 0.1
+drag_coefficient    = 0.005
+
+[[fiber_populations]]
+species  = "microtubule"
+count    = 15
+n_points = 10
+
+[steric]
+stiffness       = 100.0
+exclusion_depth = 2
+
+[output]
+trajectory_file     = "output_trajectory.csv"
+format              = "csv"
+interval            = 100
+statistics_file     = "output_stats.csv"
+statistics_interval = 50
